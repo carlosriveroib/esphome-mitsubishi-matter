@@ -1,0 +1,308 @@
+substitutions:
+  device_name: mitsubishi-ac
+  friendly_name: "Mitsubishi AC"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: 600
+    then:
+      - lambda: |-
+          // FanMode, PercentSetting y SpeedSetting.
+          for (int a : {0, 2, 5}) {
+            id(mt_ac).register_attribute_callback(2, 0x0202, a,
+              [a](const esp_matter_attr_val_t &v) {
+                if (v.is_null()) return;
+                int n = v.val.u8;
+                esphome::matter::defer_to_main_loop(id(mt_ac), [a,n]() {
+                  using namespace esphome::climate;
+                  if (!id(ready_ac) || id(hp).mode == CLIMATE_MODE_OFF) return;
+                  if ((a == 2 && n > 100) || (a == 5 && n > 3) ||
+                      (a == 0 && (n > 5 || n == 4))) return;
+                  int level = a == 2 ? (n == 100 ? 3 : n >= 50 ? 2 : n ? 1 : 5) : (n ? n : 5);
+                  id(fan_pending) = level;
+                  id(select_fan).execute();
+                });
+              });
+          }
+  includes:
+    - <app/clusters/fan-control-server/FanControlCluster.h>
+    - <data_model_provider/esp_matter_data_model_provider.h>
+    - <openthread/dns_client.h>
+    - <openthread/srp_client.h>
+    - <openthread/ip6.h>
+
+esp32:
+  board: esp32-c6-devkitc-1
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome@9c9c94a309d6ec83f634709efb6380af9cdf7445
+    components: [cn105]
+  - source: github://DavidvtWout/esphome-matter@fe90c5bcd3ae285024665927ef741755991406ec
+    components: [matter]
+
+logger:
+  level: WARN
+  baud_rate: 0
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret mitsubishi_ac__encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret mitsubishi_ac__ota_password
+
+network:
+  enable_ipv6: true
+openthread:
+  tlv: !secret thread_tlv
+  force_dataset: true
+
+uart:
+  id: HP_UART
+  baud_rate: 2400
+  tx_pin: GPIO1
+  rx_pin:
+    number: GPIO2
+    mode:
+      input: true
+      pullup: true
+
+button:
+  - platform: restart
+    name: "${friendly_name} Restart"
+
+text_sensor:
+  - platform: matter
+    manual_pairing_code:
+      name: "Matter pairing code"
+      entity_category: diagnostic
+
+matter:
+  id: mt_ac
+  endpoints:
+    1:
+      thermostat:
+        with_features: [heating, cooling, auto_mode]
+      on_attribute:
+        thermostat.system_mode:
+          - lambda: |-
+              if (!id(ready_ac)) return;
+              using namespace esphome::climate;
+              ClimateMode next;
+              switch (value) {
+                case 0: next = CLIMATE_MODE_OFF; break;
+                case 1: next = CLIMATE_MODE_AUTO; break;
+                case 3: next = CLIMATE_MODE_COOL; break;
+                case 4: next = CLIMATE_MODE_HEAT; break;
+                case 7: next = CLIMATE_MODE_FAN_ONLY; break;
+                case 8: next = CLIMATE_MODE_DRY; break;
+                default: return;
+              }
+              if (next == id(hp).mode || (value == 1 && id(hp).mode == CLIMATE_MODE_HEAT_COOL)) return;
+              auto call = id(hp).make_call();
+              call.set_mode(next);
+              call.perform();
+        thermostat.occupied_heating_setpoint:
+          - lambda: |-
+              if (!id(ready_ac)) return;
+              const bool automatic = id(hp).mode == climate::CLIMATE_MODE_AUTO;
+              if (!automatic && id(hp).mode != climate::CLIMATE_MODE_HEAT) return;
+              const float t = value / 100.0f + (automatic ? 1.5f : 0.0f);
+              id(set_target).execute(t);
+        thermostat.occupied_cooling_setpoint:
+          - lambda: |-
+              if (!id(ready_ac)) return;
+              const bool automatic = id(hp).mode == climate::CLIMATE_MODE_AUTO;
+              if (!automatic && id(hp).mode != climate::CLIMATE_MODE_COOL) return;
+              const float t = value / 100.0f + (automatic ? -1.5f : 0.0f);
+              id(set_target).execute(t);
+    2:
+      fan:
+
+globals:
+  # Registrar el ventilador antes de la configuración por defecto del componente.
+  - id: fan_configured
+    type: bool
+    initial_value: |-
+      ([]() {
+          mt_ac->register_endpoint(2, [](esp_matter::endpoint_t *ep) -> bool {
+            esp_matter::endpoint::fan::config_t dev{};
+            dev.fan_control.fan_mode_sequence = 2;
+            if (esp_matter::endpoint::fan::add(ep, &dev) != ESP_OK) return false;
+            auto *c = esp_matter::cluster::get(ep, 0x0202);
+            if (!c) return false;
+            namespace ft = esp_matter::cluster::fan_control::feature;
+            ft::multi_speed::config_t cfg{};
+            cfg.speed_max = 3;
+            if (ft::multi_speed::add(c, &cfg) != ESP_OK) return false;
+            return ft::fan_auto::add(c) == ESP_OK;
+          });
+          return true;
+      })()
+  - id: fan_pending
+    type: int
+    initial_value: "0"
+  - id: ready_ac
+    type: bool
+    initial_value: 'false'
+
+climate:
+  - platform: cn105
+    id: hp
+    supports:
+      fan_speeds: 3
+    name: "${friendly_name}"
+    icon: mdi:heat-pump
+    uart_id: HP_UART
+    update_interval: 4s
+    fahrenheit_compatibility: "false"
+    outside_air_temperature_sensor:
+      name: "${friendly_name} Outside air temperature"
+    vertical_vane_select:
+      name: "${friendly_name} Vertical vane"
+    horizontal_vane_select:
+      name: "${friendly_name} Horizontal vane"
+    on_state:
+      - script.execute: sync_ac
+
+interval:
+  - interval: 5s
+    then:
+      - lambda: |-
+          auto lock = esphome::openthread::InstanceLock::try_acquire(100);
+          if (!lock) return;
+          auto *ot = lock.get_instance();
+          if (!otSrpClientIsRunning(ot)) return;
+          auto *server = otSrpClientGetServerAddress(ot);
+          if (!server || otIp6IsAddressUnspecified(&server->mAddress)) return;
+          auto cfg = *otDnsClientGetDefaultConfig(ot);
+          if (!otIp6IsAddressEqual(&cfg.mServerSockAddr.mAddress, &server->mAddress)) {
+            cfg.mServerSockAddr.mAddress = server->mAddress;
+            otDnsClientSetDefaultConfig(ot, &cfg);
+          }
+  - interval: 60s
+    then:
+      - script.execute: sync_ac
+
+script:
+  - id: set_target
+    parameters:
+      t: float
+    then:
+      - lambda: |-
+          auto traits = id(hp).get_traits();
+          if (t < traits.get_visual_min_temperature() || t > traits.get_visual_max_temperature()) return;
+          if (fabsf(id(hp).target_temperature - t) < 0.01f) return;
+          auto call = id(hp).make_call();
+          call.set_target_temperature(t);
+          call.perform();
+
+  - id: sync_ac
+    mode: restart
+    then:
+      - delay: 500ms
+      - if:
+          condition:
+            lambda: return std::isfinite(id(hp).current_temperature);
+          then:
+            - matter.set_attribute:
+                path: 1.thermostat.local_temperature
+                value: !lambda return lroundf(id(hp).current_temperature * 100);
+            - matter.set_attribute:
+                path: 1.thermostat.system_mode
+                value: !lambda |-
+                  switch (id(hp).mode) {
+                    case climate::CLIMATE_MODE_AUTO:
+                    case climate::CLIMATE_MODE_HEAT_COOL: return 1;
+                    case climate::CLIMATE_MODE_COOL: return 3;
+                    case climate::CLIMATE_MODE_HEAT: return 4;
+                    case climate::CLIMATE_MODE_FAN_ONLY: return 7;
+                    case climate::CLIMATE_MODE_DRY: return 8;
+                    default: return 0;
+                  }
+            - if:
+                condition:
+                  lambda: return (id(hp).mode == climate::CLIMATE_MODE_HEAT || id(hp).mode == climate::CLIMATE_MODE_AUTO) && std::isfinite(id(hp).target_temperature);
+                then:
+                  - matter.set_attribute:
+                      path: 1.thermostat.occupied_heating_setpoint
+                      value: !lambda |-
+                        return lroundf(id(hp).target_temperature * 100) + (id(hp).mode == climate::CLIMATE_MODE_AUTO ? -150 : 0);
+            - if:
+                condition:
+                  lambda: return (id(hp).mode == climate::CLIMATE_MODE_COOL || id(hp).mode == climate::CLIMATE_MODE_AUTO) && std::isfinite(id(hp).target_temperature);
+                then:
+                  - matter.set_attribute:
+                      path: 1.thermostat.occupied_cooling_setpoint
+                      value: !lambda |-
+                        return lroundf(id(hp).target_temperature * 100) + (id(hp).mode == climate::CLIMATE_MODE_AUTO ? 150 : 0);
+            - lambda: id(ready_ac) = true;
+            - script.execute: publish_fan
+
+  # Estado del mando. 0 apagado, 1-3 manual, 5 automático.
+  - id: publish_fan
+    mode: restart
+    then:
+      - delay: 150ms
+      - lambda: |-
+          if (!id(ready_ac) || id(fan_pending)) return;
+          using namespace esphome::climate;
+          int mode = 0;
+          if (id(hp).mode != CLIMATE_MODE_OFF) {
+            if (!id(hp).fan_mode.has_value()) return;
+            switch (*id(hp).fan_mode) {
+              case CLIMATE_FAN_AUTO: mode = 5; break;
+              case CLIMATE_FAN_HIGH: mode = 3; break;
+              case CLIMATE_FAN_MEDIUM: mode = 2; break;
+              default: mode = 1;
+            }
+          }
+          auto err = chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t mode) {
+            using namespace chip::app;
+            auto &reg = esp_matter::data_model::provider::get_instance().registry();
+            auto *base = reg.Get(ConcreteClusterPath(2, 0x0202));
+            if (!base) {
+              ESP_LOGE("ac_fan", "Ventilador Matter no disponible");
+              return;
+            }
+            auto *fan = static_cast<Clusters::FanControlCluster *>(base);
+            const uint8_t speed = mode == 5 ? 0 : mode;
+            const uint8_t percent = speed == 3 ? 100 : speed == 2 ? 75 : speed == 1 ? 25 : 0;
+            if (speed == 0) {
+              using Mode = Clusters::FanControl::FanModeEnum;
+              fan->SetFanMode(mode == 5 ? Mode::kAuto : Mode::kOff);
+            } else {
+              // El SDK asigna el 75 % al nivel 3. Usamos 66 % para pedir el nivel 2.
+              const uint8_t target = speed == 2 ? 66 : percent;
+              fan->SetPercentSetting(DataModel::MakeNullable(target));
+              fan->SetSpeedSetting(DataModel::MakeNullable(speed));
+            }
+            fan->SetSpeedCurrent(speed);
+            fan->SetPercentCurrent(percent);
+          }, mode);
+          if (err != CHIP_NO_ERROR) ESP_LOGE("ac_fan", "Error de cola Matter");
+
+  # Casa -> Mitsubishi. Agrupar los movimientos rápidos de la barra.
+  - id: select_fan
+    mode: restart
+    then:
+      - delay: 350ms
+      - lambda: |-
+          const int level = id(fan_pending);
+          id(fan_pending) = 0;
+          if (!id(ready_ac) || id(hp).mode == climate::CLIMATE_MODE_OFF || !level) return;
+          const auto speed = level == 5 ? climate::CLIMATE_FAN_AUTO :
+                level == 3 ? climate::CLIMATE_FAN_HIGH :
+                level == 2 ? climate::CLIMATE_FAN_MEDIUM : climate::CLIMATE_FAN_LOW;
+          if (id(hp).fan_mode == speed) return;
+          auto call = id(hp).make_call();
+          call.set_fan_mode(speed);
+          call.perform();
+      - delay: 450ms
+      - script.execute: publish_fan

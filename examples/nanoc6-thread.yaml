@@ -1,0 +1,95 @@
+substitutions:
+  device_name: mitsubishi-ac
+  friendly_name: "Mitsubishi AC"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-c6-devkitc-1
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome@9c9c94a309d6ec83f634709efb6380af9cdf7445
+    components: [cn105]
+  - source: github://DavidvtWout/esphome-matter@fe90c5bcd3ae285024665927ef741755991406ec
+    components: [matter]
+
+  - source:
+      type: local
+      path: ../components
+    components: [mitsubishi_matter, thread_srp_dns]
+
+logger:
+  level: WARN
+  baud_rate: 0
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret mitsubishi_ac__encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret mitsubishi_ac__ota_password
+
+network:
+  enable_ipv6: true
+openthread:
+  tlv: !secret thread_tlv
+  force_dataset: true
+
+# Enable only if the active SRP server provides DNS.
+thread_srp_dns:
+
+uart:
+  id: HP_UART
+  baud_rate: 2400
+  tx_pin: GPIO1
+  rx_pin:
+    number: GPIO2
+    mode:
+      input: true
+      pullup: true
+
+button:
+  - platform: restart
+    name: "${friendly_name} Restart"
+
+text_sensor:
+  - platform: matter
+    manual_pairing_code:
+      name: "Matter pairing code"
+      entity_category: diagnostic
+
+matter:
+  id: mt_ac
+  endpoints:
+    1:
+      thermostat:
+        with_features: [heating, cooling, auto_mode]
+    2:
+      fan:
+
+climate:
+  - platform: cn105
+    id: hp
+    supports:
+      fan_speeds: 3
+    name: "${friendly_name}"
+    icon: mdi:heat-pump
+    uart_id: HP_UART
+    update_interval: 4s
+    fahrenheit_compatibility: "false"
+    outside_air_temperature_sensor:
+      name: "${friendly_name} Outside air temperature"
+    vertical_vane_select:
+      name: "${friendly_name} Vertical vane"
+    horizontal_vane_select:
+      name: "${friendly_name} Horizontal vane"
+
+mitsubishi_matter:
+  climate_id: hp
+  matter_id: mt_ac

@@ -1,0 +1,17 @@
+secrets.yaml
+secrets.yml
+.env
+.env.*
+.esphome/
+.venv/
+__pycache__/
+.pytest_cache/
+*.bin
+*.elf
+*.log
+.DS_Store
+
+# Local project notes
+/AGENTS.md
+/CONTEXT.md
+/PROMPT.md
