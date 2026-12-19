@@ -7,10 +7,16 @@ Control a Mitsubishi Electric heat pump from Apple Home over Matter on Thread.
 The NanoC6 connects to the indoor unit through CN105 and keeps the wall
 controller in sync. Home Assistant is not required.
 
-**Validation status** — The [original firmware](reference.yaml) was tested
-on a ducted Mitsubishi Electric unit with an M5Stack NanoC6. The extracted
-component passed host tests and compiled for ESP32-C6 with ESPHome 2026.12.1
-and ESP-IDF. Hardware testing of the extracted component is pending.
+## Tested hardware and software
+
+The GitHub installation was tested on an M5Stack NanoC6 (ESP32-C6)
+connected to a ducted Mitsubishi Electric unit via CN105. The firmware
+was built with ESPHome 2026.12.1 and ESP-IDF.
+
+Testing confirmed bidirectional synchronization between Apple Home and the
+wall controller over Matter on Thread, including mode, target temperature,
+three manual fan speeds and Auto. OTA updates over IPv6 were also verified.
+The installation runs without Home Assistant.
 
 ## Install from GitHub
 
@@ -44,13 +50,12 @@ external_components:
     components: [cn105]
   - source: github://DavidvtWout/esphome-matter@fe90c5bcd3ae285024665927ef741755991406ec
     components: [matter]
-  - source: github://carlosriveroib/esphome-mitsubishi-matter@main
+  - source: github://carlosriveroib/esphome-mitsubishi-matter@v0.1.0
     components: [mitsubishi_matter, thread_srp_dns]
 ```
 
-The example follows `main` for this project. For repeatable builds, replace
-`main` with a tested commit SHA. Keep CN105 and esphome-matter at the pinned
-revisions until you have verified any upgrades.
+The example pins this project to [v0.1.0](CHANGELOG.md) and both external
+dependencies to the revisions used for hardware testing.
 
 ## Bridge configuration
 
@@ -92,13 +97,18 @@ selects Auto. Percentages represent discrete levels, not measured RPM.
 | 100% | High | 3 | 3 | 100 | 100 |
 
 The SDK rounds the requested level up. A 75% setting selects high, so the
-bridge requests 66% for medium and reports 75% current. Moving the Apple
-Home slider from 25% to 38% can leave it at 38% until Home is reopened.
-The fan stays on low.
+bridge requests 66% for medium and reports 75% current.
 
 **Synchronization.** The bridge waits for a valid room temperature, then
 synchronizes on state changes and every 60 seconds. Rapid fan writes are
 grouped over 350 ms. Allow for the four-second CN105 polling interval.
+
+### Known limitation in Apple Home
+
+Apple Home displays a continuous slider for three discrete speeds. Moving
+from 25% to 38% keeps the fan on low, but the slider may show 38% until
+you reopen Home. It then displays 25%. Moving from 25% to 50% switches
+the fan to medium and the slider updates to 75%.
 
 ## Local development
 

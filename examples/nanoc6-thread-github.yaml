@@ -17,7 +17,7 @@ external_components:
   - source: github://DavidvtWout/esphome-matter@fe90c5bcd3ae285024665927ef741755991406ec
     components: [matter]
 
-  - source: github://carlosriveroib/esphome-mitsubishi-matter@main
+  - source: github://carlosriveroib/esphome-mitsubishi-matter@v0.1.0
     components: [mitsubishi_matter, thread_srp_dns]
 
 logger:
